@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Control Diario de Cobranza — David Monje</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<style>
+  :root{color-scheme:dark}
+  body{background:#0b1220;color:#e5e7eb;font-family:system-ui,-apple-system,Segoe UI,sans-serif}
+  .panel{background:#111c2e;border:1px solid #263449;border-radius:16px}
+  .field{background:#0b1423;border:1px solid #334155;border-radius:9px;padding:9px 11px;color:#e5e7eb;width:100%;min-width:0}
+  .btn{border-radius:9px;padding:9px 13px;font-weight:650;font-size:13px}
+  .primary{background:#2563eb;color:white}.secondary{background:#263449;color:#e2e8f0}
+  .green{background:#047857;color:white}.red{background:#b91c1c;color:white}.amber{background:#a16207;color:white}
+  .tab{padding:10px 14px;border-bottom:2px solid transparent;color:#94a3b8;font-weight:650}
+  .tab.active{border-color:#60a5fa;color:#fff}
+  .pill{padding:3px 8px;border-radius:999px;font-size:11px;font-weight:700}
+  th,td{padding:10px 9px;border-bottom:1px solid #263449;text-align:left;font-size:13px;vertical-align:middle}
+  th{color:#94a3b8;font-weight:700;white-space:nowrap}
+  .modal-bg{position:fixed;inset:0;background:#020617cc;display:none;align-items:center;justify-content:center;padding:14px;z-index:50}
+  .modal{width:min(650px,100%);max-height:92vh;overflow:auto;background:#111c2e;border:1px solid #334155;border-radius:16px;padding:18px}
+  .stat{font-size:24px;font-weight:800;letter-spacing:-.03em}
+  .muted{color:#94a3b8}.hidden{display:none!important}
+  @media(max-width:700px){.desktop-table{display:none}.mobile-card{display:block!important}.stat{font-size:20px}}
+  .mobile-card{display:none}
+</style>
+</head>
+<body>
+<header class="border-b border-slate-800 bg-slate-950/80 sticky top-0 z-30">
+ <div class="max-w-7xl mx-auto px-4 py-3 flex flex-wrap gap-3 items-center justify-between">
+  <div><div class="font-extrabold text-lg">Control Diario de Cobranza</div><div class="text-xs text-slate-400">Creado por David Monje</div></div>
+  <div class="flex flex-wrap gap-2 items-center">
+   <input id="fecha" type="date" class="field !w-auto">
+   <button class="btn secondary" onclick="document.getElementById('excelFile').click()">Importar Excel</button>
+   <input id="excelFile" type="file" accept=".xlsx,.xls,.csv" class="hidden">
+   <button class="btn secondary" onclick="exportExcel()">Exportar Excel</button>
+   <button class="btn secondary" onclick="backupJSON()">Respaldo</button>
+   <label class="btn secondary cursor-pointer">Restaurar<input id="restoreFile" type="file" accept=".json" class="hidden"></label>
+  </div>
+ </div>
+</header>
+<main class="max-w-7xl mx-auto p-4 space-y-4">
+ <section class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+  <div class="panel p-4"><div class="muted text-xs">Saldo financiado total</div><div id="kTotal" class="stat mt-1">L 0.00</div></div>
+  <div class="panel p-4"><div class="muted text-xs">Financiado de pagados</div><div id="kPagado" class="stat mt-1 text-emerald-400">L 0.00</div></div>
+  <div class="panel p-4"><div class="muted text-xs">Saldo pendiente</div><div id="kPendiente" class="stat mt-1 text-amber-400">L 0.00</div></div>
+  <div class="panel p-4"><div class="muted text-xs">Avance de cobranza</div><div id="kAvance" class="stat mt-1">0%</div><div class="h-2 bg-slate-800 rounded mt-2 overflow-hidden"><div id="progress" class="h-full bg-emerald-500" style="width:0%"></div></div></div>
+ </section>
+ <section class="grid lg:grid-cols-3 gap-4">
+  <div class="panel p-4 lg:col-span-2"><div class="flex justify-between items-center mb-3"><h2 class="font-bold">Resumen de cobranza</h2><span id="countLabel" class="text-xs muted">0 clientes</span></div><canvas id="chart" height="105"></canvas></div>
+  <div class="panel p-4"><h2 class="font-bold mb-3">Acciones rápidas</h2><div class="grid grid-cols-2 gap-2">
+   <button class="btn primary" onclick="openUnregistered()">+ Sin registrar</button>
+   <button class="btn secondary" onclick="openPromise()">+ Promesa</button>
+   <button class="btn secondary" onclick="bringPending()">Traer pendientes</button>
+   <button class="btn red" onclick="resetDay()">Reiniciar día</button>
+  </div><div class="mt-4 text-xs muted">Los datos se guardan automáticamente en este dispositivo y navegador.</div></div>
+ </section>
+ <nav class="panel px-2 flex gap-1 overflow-x-auto">
+  <button class="tab active" data-tab="clientes" onclick="switchTab('clientes')">Clientes de cobranza</button>
+  <button class="tab" data-tab="promesas" onclick="switchTab('promesas')">Promesas de pago</button>
+  <button class="tab" data-tab="sin" onclick="switchTab('sin')">Números sin registrar</button>
+  <button class="tab" data-tab="historial" onclick="switchTab('historial')">Historial</button>
+ </nav>
+ <section id="tab-clientes" class="space-y-3">
+  <div class="panel p-3 grid sm:grid-cols-2 lg:grid-cols-5 gap-2">
+   <input id="search" class="field" placeholder="Buscar nombre o teléfono..." oninput="render()">
+   <select id="statusFilter" class="field" onchange="render()"><option value="">Todos los estatus</option><option>Pendiente</option><option>Pagado</option><option>Abono</option><option>Promesa</option><option>No contesta</option></select>
+   <select id="weeksFilter" class="field" onchange="render()"><option value="">Todas las semanas</option><option value="1-2">1–2 semanas</option><option value="3-4">3–4 semanas</option><option value="5-6">5–6 semanas</option><option value="7+">7+ semanas</option></select>
+   <select id="sortBy" class="field" onchange="render()"><option value="nombre">Ordenar: nombre</option><option value="semanas">Más semanas</option><option value="saldo">Mayor saldo</option><option value="monto">Mayor monto</option></select>
+   <button class="btn green" onclick="addClient()">+ Agregar cliente</button>
+  </div>
+  <div class="panel p-3 flex flex-wrap justify-between gap-2 text-sm"><span id="filteredSummary" class="muted">Mostrando 0 clientes</span><span class="muted">Selecciona un cliente para gestionar su cuenta.</span></div>
+  <div class="panel overflow-x-auto desktop-table"><table class="w-full"><thead><tr><th>Cliente</th><th>Teléfono</th><th>Semanas</th><th>Monto</th><th>Saldo</th><th>Estatus</th><th>Acciones</th></tr></thead><tbody id="clientRows"></tbody></table></div>
+  <div id="clientCards" class="space-y-2"></div>
+ </section>
+ <section id="tab-promesas" class="hidden space-y-3"><div class="flex justify-between items-center"><h2 class="font-bold">Promesas de pago</h2><button class="btn primary" onclick="openPromise()">+ Nueva promesa</button></div><div id="promiseList" class="space-y-2"></div></section>
+ <section id="tab-sin" class="hidden space-y-3"><div class="panel p-4"><h2 class="font-bold mb-3">Número sin registrar</h2><div class="grid sm:grid-cols-2 gap-2"><input id="uName" class="field" placeholder="Nombre"><input id="uPhone" class="field" placeholder="Teléfono +504"><input id="uAmount" class="field" type="number" placeholder="Monto (L)"><select id="uTemplate" class="field"><option>Seguimiento de pago</option><option>Recordatorio de pago</option><option>Promesa de pago</option><option>Abono realizado</option></select></div><textarea id="uMessage" class="field mt-2" rows="3" placeholder="Mensaje editable"></textarea><div class="flex flex-wrap gap-2 mt-2"><button class="btn secondary" onclick="makeUnregisteredMessage()">Preparar mensaje</button><button class="btn green" onclick="sendUnregistered()">Abrir WhatsApp</button><button class="btn secondary" onclick="saveUnregistered()">Guardar en historial</button></div></div><div id="unregisteredList" class="space-y-2"></div></section>
+ <section id="tab-historial" class="hidden space-y-3"><h2 class="font-bold">Historial de gestiones</h2><div id="historyList" class="space-y-2"></div></section>
+ <div class="text-center text-xs muted py-4">Control Diario de Cobranza · Datos almacenados localmente en este dispositivo</div>
+</main>
+
+<div id="modalBg" class="modal-bg" onclick="if(event.target===this)closeModal()"><div class="modal"><div class="flex justify-between items-center mb-4"><h2 id="modalTitle" class="font-bold text-lg">Gestión</h2><button class="btn secondary" onclick="closeModal()">Cerrar</button></div><div id="modalBody"></div></div></div>
+<script>
+const STORAGE_PREFIX='cobranza_azteca_dia_';
+const SIN_REG_STORAGE_KEY='cobranza_azteca_sin_registrar_hist';
+const PROMESAS_STORAGE_KEY='cobranza_promesas_v2';
+const HISTORIAL_STORAGE_KEY='cobranza_historial_v2';
+let clients=[], promises=[], history=[], unregistered=[], chart;
+const $=id=>document.getElementById(id);
+const today=()=>new Date().toISOString().slice(0,10);
+const money=n=>'L '+Number(n||0).toLocaleString('es-HN',{minimumFractionDigits:2,maximumFractionDigits:2});
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const key=()=>STORAGE_PREFIX+($('fecha').value||today());
+function load(){try{clients=JSON.parse(localStorage.getItem(key())||'[]')}catch{clients=[]}try{promises=JSON.parse(localStorage.getItem(PROMESAS_STORAGE_KEY)||'[]')}catch{promises=[]}try{history=JSON.parse(localStorage.getItem(HISTORIAL_STORAGE_KEY)||'[]')}catch{history=[]}try{unregistered=JSON.parse(localStorage.getItem(SIN_REG_STORAGE_KEY)||'[]')}catch{unregistered=[]}render()}
+function save(){localStorage.setItem(key(),JSON.stringify(clients));localStorage.setItem(PROMESAS_STORAGE_KEY,JSON.stringify(promises));localStorage.setItem(HISTORIAL_STORAGE_KEY,JSON.stringify(history));localStorage.setItem(SIN_REG_STORAGE_KEY,JSON.stringify(unregistered))}
+function log(c,action,detail=''){history.unshift({date:new Date().toISOString(),client:c?.nombre||'Sin registrar',phone:c?.telefono||'',action,detail});history=history.slice(0,1000);save()}
+function normalizePhone(v){let s=String(v||'').replace(/\D/g,'');if(s.startsWith('00'))s=s.slice(2);if(s.length===8)s='504'+s;return s}
+function statusColor(s){return s==='Pagado'?'bg-emerald-700':s==='Abono'?'bg-sky-700':s==='Promesa'?'bg-violet-700':s==='No contesta'?'bg-slate-600':'bg-amber-700'}
+function render(){
+ const q=($('search')?.value||'').toLowerCase(),st=$('statusFilter')?.value||'',wf=$('weeksFilter')?.value||'',sort=$('sortBy')?.value||'nombre';
+ let arr=clients.filter(c=>(!q||[c.nombre,c.telefono,c.nota].join(' ').toLowerCase().includes(q))&&(!st||c.estatus===st)&&(!wf||(wf==='7+'?Number(c.semanas)>=7:(Number(c.semanas)>=Number(wf[0])&&Number(c.semanas)<=Number(wf[2])))));
+ arr.sort((a,b)=>sort==='semanas'?Number(b.semanas)-Number(a.semanas):sort==='saldo'?Number(b.saldo_financiado)-Number(a.saldo_financiado):sort==='monto'?Number(b.monto)-Number(a.monto):String(a.nombre).localeCompare(String(b.nombre)));
+ $('countLabel').textContent=clients.length+' clientes';$('filteredSummary').textContent=`Mostrando ${arr.length} de ${clients.length} clientes`;
+ const total=clients.reduce((s,c)=>s+Number(c.saldo_financiado||c.monto||0),0),paid=clients.filter(c=>c.estatus==='Pagado').reduce((s,c)=>s+Number(c.saldo_financiado||c.monto||0),0),pending=clients.filter(c=>c.estatus!=='Pagado').reduce((s,c)=>s+Number(c.saldo_financiado||c.monto||0),0),pct=total?Math.round(paid/total*100):0;
+ $('kTotal').textContent=money(total);$('kPagado').textContent=money(paid);$('kPendiente').textContent=money(pending);$('kAvance').textContent=pct+'%';$('progress').style.width=pct+'%';
+ const row=c=>`<tr><td><b>${esc(c.nombre)}</b>${c.nota?`<div class="text-xs muted">${esc(c.nota)}</div>`:''}</td><td>${esc(c.telefono||'—')}</td><td>${Number(c.semanas||0)}</td><td>${money(c.monto)}</td><td>${money(c.saldo_financiado)}</td><td><span class="pill ${statusColor(c.estatus)}">${esc(c.estatus||'Pendiente')}</span></td><td><button class="btn secondary" onclick="manageClient('${c.id}')">Gestionar</button></td></tr>`;
+ $('clientRows').innerHTML=arr.map(row).join('')||'<tr><td colspan="7" class="text-center muted p-8">No hay clientes. Importa tu Excel para comenzar.</td></tr>';
+ $('clientCards').innerHTML=arr.map(c=>`<div class="mobile-card panel p-3"><div class="flex justify-between gap-2"><b>${esc(c.nombre)}</b><span class="pill ${statusColor(c.estatus)}">${esc(c.estatus||'Pendiente')}</span></div><div class="text-xs muted mt-1">${esc(c.telefono||'Sin teléfono')} · ${Number(c.semanas||0)} semanas</div><div class="grid grid-cols-2 mt-2 text-sm"><div>Monto: <b>${money(c.monto)}</b></div><div>Saldo: <b>${money(c.saldo_financiado)}</b></div></div><button class="btn secondary mt-2 w-full" onclick="manageClient('${c.id}')">Gestionar cliente</button></div>`).join('');
+ renderPromises();renderUnregistered();renderHistory();drawChart();save();
+}
+function drawChart(){if(!window.Chart)return;let paid=clients.filter(c=>c.estatus==='Pagado').length,pend=clients.filter(c=>c.estatus!=='Pagado').length,ab=clients.filter(c=>c.estatus==='Abono').length;if(chart)chart.destroy();chart=new Chart($('chart'),{type:'doughnut',data:{labels:['Pagados','Pendientes','Abonos'],datasets:[{data:[paid,Math.max(0,pend-ab),ab],backgroundColor:['#10b981','#f59e0b','#38bdf8'],borderWidth:0}]},options:{plugins:{legend:{labels:{color:'#cbd5e1'}}},maintainAspectRatio:true}})}
+function switchTab(t){document.querySelectorAll('[id^="tab-"]').forEach(x=>x.classList.add('hidden'));$('tab-'+t).classList.remove('hidden');document.querySelectorAll('.tab').forEach(x=>x.classList.toggle('active',x.dataset.tab===t))}
+function openModal(title,body){$('modalTitle').textContent=title;$('modalBody').innerHTML=body;$('modalBg').style.display='flex'}
+function closeModal(){$('modalBg').style.display='none'}
+function addClient(c={}){openModal('Agregar cliente',clientForm(c))}
+function clientForm(c={}){return `<form onsubmit="event.preventDefault();saveClientForm('${c.id||''}')"><div class="grid sm:grid-cols-2 gap-2"><label class="text-xs muted">Nombre<input id="fNombre" class="field mt-1" required value="${esc(c.nombre||'')}"></label><label class="text-xs muted">Teléfono principal<input id="fTelefono" class="field mt-1" value="${esc(c.telefono||'')}"></label><label class="text-xs muted">Teléfono anterior<input id="fAnterior" class="field mt-1" value="${esc(c.telefono_anterior||'')}"></label><label class="text-xs muted">Teléfonos adicionales<input id="fExtras" class="field mt-1" value="${esc((c.telefonos_extra||[]).join(', '))}"></label><label class="text-xs muted">Semanas<input id="fSemanas" type="number" min="0" class="field mt-1" value="${Number(c.semanas||0)}"></label><label class="text-xs muted">Monto (L)<input id="fMonto" type="number" step=".01" class="field mt-1" value="${Number(c.monto||0)}"></label><label class="text-xs muted">Saldo financiado (L)<input id="fSaldo" type="number" step=".01" class="field mt-1" value="${Number(c.saldo_financiado||0)}"></label><label class="text-xs muted">Estatus<select id="fEstatus" class="field mt-1">${['Pendiente','Pagado','Abono','Promesa','No contesta'].map(s=>`<option ${c.estatus===s?'selected':''}>${s}</option>`).join('')}</select></label><label class="text-xs muted">Fecha de pago<input id="fFecha" type="date" class="field mt-1" value="${esc(c.fecha_pago||'')}"></label><label class="text-xs muted">Hora envío WhatsApp<input id="fHora" class="field mt-1" value="${esc(c.wa_enviado_hora||'')}"></label></div><label class="block text-xs muted mt-2">Nota<textarea id="fNota" class="field mt-1" rows="3">${esc(c.nota||'')}</textarea></label><button class="btn primary mt-3 w-full">Guardar cliente</button></form>`}
+function saveClientForm(id){let c={id:id||crypto.randomUUID(),nombre:$('fNombre').value.trim(),telefono:$('fTelefono').value.trim(),telefono_anterior:$('fAnterior').value.trim(),telefonos_extra:$('fExtras').value.split(',').map(x=>x.trim()).filter(Boolean),semanas:+$('fSemanas').value,monto:+$('fMonto').value,saldo_financiado:+$('fSaldo').value,estatus:$('fEstatus').value,fecha_pago:$('fFecha').value,wa_enviado_hora:$('fHora').value,nota:$('fNota').value};let i=clients.findIndex(x=>x.id===id);if(i>=0)clients[i]=c;else clients.push(c);log(c,id?'Cliente actualizado':'Cliente agregado');closeModal();render()}
+function manageClient(id){let c=clients.find(x=>x.id===id);if(!c)return;openModal(c.nombre,`<div class="grid grid-cols-2 gap-2 mb-3"><button class="btn primary" onclick="editClient('${id}')">Editar datos</button><button class="btn green" onclick="whatsappClient('${id}')">WhatsApp</button><button class="btn secondary" onclick="phoneHistory('${id}')">Teléfonos</button><button class="btn secondary" onclick="noteClient('${id}')">Nota / gestión</button><button class="btn secondary" onclick="promiseFor('${id}')">Crear promesa</button><button class="btn red" onclick="deleteClient('${id}')">Eliminar</button></div><div class="text-sm space-y-1"><div>Teléfono: ${esc(c.telefono||'—')}</div><div>Semanas: ${c.semanas||0}</div><div>Monto: ${money(c.monto)}</div><div>Saldo: ${money(c.saldo_financiado)}</div><div>Estatus: ${esc(c.estatus||'Pendiente')}</div><div>Nota: ${esc(c.nota||'—')}</div></div>`)}
+function editClient(id){let c=clients.find(x=>x.id===id);openModal('Editar cliente',clientForm(c))}
+function deleteClient(id){if(!confirm('¿Eliminar este cliente del día seleccionado?'))return;let c=clients.find(x=>x.id===id);clients=clients.filter(x=>x.id!==id);log(c,'Cliente eliminado');closeModal();render()}
+function noteClient(id){let c=clients.find(x=>x.id===id);openModal('Nota y gestión',`<textarea id="noteText" class="field" rows="4">${esc(c.nota||'')}</textarea><label class="block text-xs muted mt-2">Estatus<select id="noteStatus" class="field mt-1">${['Pendiente','Pagado','Abono','Promesa','No contesta'].map(s=>`<option ${c.estatus===s?'selected':''}>${s}</option>`).join('')}</select></label><button class="btn primary mt-3 w-full" onclick="saveNote('${id}')">Guardar gestión</button>`)}
+function saveNote(id){let c=clients.find(x=>x.id===id);c.nota=$('noteText').value;c.estatus=$('noteStatus').value;if(c.estatus==='Pagado')c.fecha_pago=today();log(c,'Gestión guardada',c.nota);closeModal();render()}
+function phoneHistory(id){let c=clients.find(x=>x.id===id);let phones=[c.telefono,c.telefono_anterior,...(c.telefonos_extra||[])].filter(Boolean);openModal('Teléfonos del cliente',`<div class="space-y-2">${phones.map(p=>`<div class="panel p-3 flex justify-between items-center"><span>${esc(p)}</span><a class="btn green" href="tel:${normalizePhone(p)}">Llamar</a></div>`).join('')||'Sin teléfonos guardados'}<button class="btn secondary w-full mt-2" onclick="editClient('${id}')">Editar teléfonos</button></div>`)}
+function whatsappClient(id){let c=clients.find(x=>x.id===id);let templates=['Recordatorio de pago','Seguimiento de pago','Promesa de pago','Abono realizado','Seguimiento 1–2 semanas','Seguimiento 3–4 semanas','Seguimiento 5–6 semanas','Seguimiento 7–8 semanas','Aviso de gestión de cobro','Confirmación de pago'];openModal('Mensaje de WhatsApp',`<select id="waTemplate" class="field mb-2">${templates.map(x=>`<option>${x}</option>`).join('')}</select><select id="waPhone" class="field mb-2">${[c.telefono,c.telefono_anterior,...(c.telefonos_extra||[])].filter(Boolean).map(p=>`<option>${esc(p)}</option>`).join('')}</select><textarea id="waText" class="field" rows="5">${esc(`Hola ${c.nombre}, le saludamos para dar seguimiento a su pago pendiente de ${money(c.saldo_financiado||c.monto)}. Agradecemos nos confirme cuándo podrá realizarlo. Muchas gracias.`)}</textarea><button class="btn green mt-3 w-full" onclick="launchWhatsApp('${id}')">Abrir WhatsApp</button>`)}
+function launchWhatsApp(id){let c=clients.find(x=>x.id===id),p=$('waPhone').value||c.telefono,msg=$('waText').value; c.wa_enviado_hora=new Date().toLocaleTimeString('es-HN',{hour:'2-digit',minute:'2-digit'});log(c,'WhatsApp preparado',$('waTemplate').value);save();window.open('https://wa.me/'+normalizePhone(p)+'?text='+encodeURIComponent(msg),'_blank');closeModal();render()}
+function openPromise(){openModal('Nueva promesa de pago',promiseForm())}
+function promiseFor(id){closeModal();openModal('Nueva promesa de pago',promiseForm(id))}
+function promiseForm(id=''){return `<form onsubmit="event.preventDefault();savePromise('${id}')"><label class="block text-xs muted">Cliente<select id="pClient" class="field mt-1">${clients.map(c=>`<option value="${c.id}" ${c.id===id?'selected':''}>${esc(c.nombre)}</option>`).join('')}</select></label><div class="grid grid-cols-2 gap-2 mt-2"><label class="text-xs muted">Fecha prometida<input id="pDate" type="date" required class="field mt-1" value="${today()}"></label><label class="text-xs muted">Monto (L)<input id="pAmount" type="number" step=".01" class="field mt-1" required></label></div><textarea id="pNote" class="field mt-2" placeholder="Observaciones" rows="3"></textarea><button class="btn primary w-full mt-3">Guardar promesa</button></form>`}
+function savePromise(id){let c=clients.find(x=>x.id===$('pClient').value);if(!c){alert('Primero importa o agrega un cliente.');return}promises.unshift({id:crypto.randomUUID(),clientId:c.id,nombre:c.nombre,fecha:$('pDate').value,monto:+$('pAmount').value,nota:$('pNote').value,estado:'Pendiente'});c.estatus='Promesa';log(c,'Promesa registrada',`${$('pDate').value} · ${money($('pAmount').value)}`);closeModal();render()}
+function renderPromises(){$('promiseList').innerHTML=promises.map(p=>`<div class="panel p-3 flex flex-wrap justify-between gap-2"><div><b>${esc(p.nombre)}</b><div class="text-xs muted">${esc(p.fecha)} · ${money(p.monto)} · ${esc(p.nota)}</div><span class="pill ${p.estado==='Cumplida'?'bg-emerald-700':'bg-amber-700'}">${esc(p.estado)}${p.estado==='Pendiente'&&p.fecha<today()?' · VENCIDA':''}</span></div><div class="flex gap-2"><button class="btn green" onclick="completePromise('${p.id}')">Cumplida</button><button class="btn secondary" onclick="deletePromise('${p.id}')">Eliminar</button></div></div>`).join('')||'<div class="panel p-6 text-center muted">Todavía no hay promesas registradas.</div>'}
+function completePromise(id){let p=promises.find(x=>x.id===id);p.estado='Cumplida';let c=clients.find(x=>x.id===p.clientId);if(c){c.estatus='Pagado';c.fecha_pago=today();log(c,'Promesa cumplida',money(p.monto))}render()}
+function deletePromise(id){promises=promises.filter(p=>p.id!==id);render()}
+function openUnregistered() {switchTab('sin');$('uName').focus()}
+function makeUnregisteredMessage(){let n=$('uName').value||'cliente',a=$('uAmount').value||'el saldo pendiente';$('uMessage').value=`Hola ${n}, le contactamos para dar seguimiento a su pago por L ${a}. Por favor, indíquenos cuándo podría realizarlo. Gracias.`}
+function sendUnregistered(){let p=$('uPhone').value;if(!p){alert('Escribe un teléfono.');return}if(!$('uMessage').value)makeUnregisteredMessage();window.open('https://wa.me/'+normalizePhone(p)+'?text='+encodeURIComponent($('uMessage').value),'_blank');saveUnregistered()}
+function saveUnregistered(){let item={nombre:$('uName').value||'Sin nombre',telefono:$('uPhone').value,monto:+$('uAmount').value,mensaje:$('uMessage').value,fecha:new Date().toISOString()};unregistered.unshift(item);unregistered=unregistered.slice(0,100);log({nombre:item.nombre,telefono:item.telefono},'Contacto sin registrar',item.mensaje);save();renderUnregistered()}
+function renderUnregistered(){$('unregisteredList').innerHTML=unregistered.map((u,i)=>`<div class="panel p-3"><div class="flex justify-between"><b>${esc(u.nombre)}</b><span class="text-xs muted">${new Date(u.fecha).toLocaleString('es-HN')}</span></div><div class="text-xs muted">${esc(u.telefono)} · ${money(u.monto)}</div><div class="text-sm mt-1">${esc(u.mensaje)}</div><button class="btn secondary mt-2" onclick="window.open('https://wa.me/${normalizePhone(u.telefono)}?text='+encodeURIComponent(${JSON.stringify(u.mensaje)}),'_blank')">WhatsApp</button></div>`).join('')||'<div class="panel p-5 muted text-center">No hay números guardados.</div>'}
+function renderHistory(){$('historyList').innerHTML=history.map(h=>`<div class="panel p-3"><div class="flex justify-between gap-2"><b>${esc(h.client)}</b><span class="text-xs muted">${new Date(h.date).toLocaleString('es-HN')}</span></div><div class="text-sm">${esc(h.action)}</div><div class="text-xs muted">${esc(h.detail||'')}</div></div>`).join('')||'<div class="panel p-5 text-center muted">Sin gestiones registradas.</div>'}
+function bringPending(){let prev=new Date(($('fecha').value||today())+'T12:00:00');prev.setDate(prev.getDate()-1);let arr=[];try{arr=JSON.parse(localStorage.getItem(STORAGE_PREFIX+prev.toISOString().slice(0,10))||'[]')}catch{}let count=0;arr.filter(c=>c.estatus!=='Pagado').forEach(c=>{if(!clients.some(x=>x.nombre.toLowerCase()===c.nombre.toLowerCase())){clients.push({...c,id:crypto.randomUUID()});count++}});save();render();alert(`Se trasladaron ${count} clientes pendientes del día anterior.`)}
+function resetDay(){if(!confirm('¿Reiniciar los registros del día seleccionado? Se conservará el historial general y las promesas.'))return;clients=[];save();render()}
+function backupJSON(){let data={version:2,exportedAt:new Date().toISOString(),days:Object.keys(localStorage).filter(k=>k.startsWith(STORAGE_PREFIX)).reduce((o,k)=>(o[k]=JSON.parse(localStorage.getItem(k)||'[]'),o),{}),promises,history,unregistered};let blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'}),a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='respaldo_cobranza_'+today()+'.json';a.click();URL.revokeObjectURL(a.href)}
+$('restoreFile').addEventListener('change',async e=>{let f=e.target.files[0];if(!f)return;try{let d=JSON.parse(await f.text());if(!confirm('La restauración reemplazará los datos locales correspondientes. ¿Continuar?'))return;Object.entries(d.days||{}).forEach(([k,v])=>localStorage.setItem(k,JSON.stringify(v)));promises=d.promises||[];history=d.history||[];unregistered=d.unregistered||[];save();load();alert('Respaldo restaurado.')}catch(err){alert('No se pudo leer el respaldo JSON.')}e.target.value=''});
+function mapRow(r){let o={};Object.entries(r).forEach(([k,v])=>{let key=String(k).trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9]/g,'');o[key]=v});const get=(...names)=>{for(let n of names){let k=n.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9]/g,'');if(o[k]!==undefined&&o[k]!== '')return o[k]}return ''};let nombre=get('nombre','cliente','nombre del cliente');if(!nombre)return null;let phones=String(get('telefonos extra','telefonos adicionales','telefonos_extra')||'').split(/[,;|]/).map(x=>x.trim()).filter(Boolean);return {id:crypto.randomUUID(),nombre:String(nombre).trim(),telefono:String(get('telefono','celular','telefono principal','numero')||'').trim(),telefono_anterior:String(get('telefono anterior','telefono_anterior')||'').trim(),telefonos_extra:phones,semanas:Number(get('semanas','semanas atraso','semanas de atraso')||0),monto:Number(String(get('monto','valor','cuota')||0).replace(/[L,\s]/g,''))||0,saldo_financiado:Number(String(get('saldo financiado','saldo_financiado','saldo','saldo pendiente')||0).replace(/[L,\s]/g,''))||0,estatus:String(get('estatus','estado','estado de pago')||'Pendiente'),fecha_pago:String(get('fecha pago','fecha_pago')||''),wa_enviado_hora:String(get('hora whatsapp','wa_enviado_hora')||''),nota:String(get('nota','observaciones','comentario')||'')}}
+$('excelFile').addEventListener('change',async e=>{let f=e.target.files[0];if(!f)return;try{let buf=await f.arrayBuffer(),wb=XLSX.read(buf,{type:'array',cellDates:true}),rows=XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{defval:''}),incoming=rows.map(mapRow).filter(Boolean),added=0,updated=0;incoming.forEach(n=>{let i=clients.findIndex(c=>c.nombre.trim().toLowerCase()===n.nombre.trim().toLowerCase());if(i>=0){let old=clients[i];clients[i]={...old,...n,id:old.id,nota:n.nota||old.nota,telefono_anterior:n.telefono_anterior||old.telefono_anterior,telefonos_extra:n.telefonos_extra.length?n.telefonos_extra:old.telefonos_extra};updated++}else{clients.push(n);added++}});save();render();alert(`Importación completada.\\nNuevos: ${added}\\nActualizados: ${updated}\\nFilas válidas: ${incoming.length}`)}catch(err){alert('No se pudo importar el archivo. Verifica que sea Excel o CSV.')}e.target.value=''});
+function exportExcel(){if(!window.XLSX){alert('No se pudo cargar el módulo Excel.');return}let rows=clients.map(c=>({'Nombre':c.nombre,'Teléfono':c.telefono,'Teléfono anterior':c.telefono_anterior,'Teléfonos extra':(c.telefonos_extra||[]).join(', '),'Semanas':c.semanas,'Monto':c.monto,'Saldo financiado':c.saldo_financiado,'Estatus':c.estatus,'Fecha de pago':c.fecha_pago,'Hora WhatsApp':c.wa_enviado_hora,'Nota':c.nota}));let wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(rows),'Cobranza');XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(promises.map(p=>({Cliente:p.nombre,Fecha:p.fecha,Monto:p.monto,Estado:p.estado,Nota:p.nota}))) ,'Promesas');XLSX.writeFile(wb,'control_cobranza_'+($('fecha').value||today())+'.xlsx')}
+$('fecha').value=today();$('fecha').addEventListener('change',load);$('uTemplate').addEventListener('change',makeUnregisteredMessage);load();
+</script>
+</body></html>
